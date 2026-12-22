@@ -156,7 +156,6 @@ kotlin {
             implementation(project.dependencies.platform(libs.firebase.bom))
             implementation(libs.firebase.messaging)
             implementation(libs.firebase.analytics)
-            implementation(libs.firebase.crashlytics)
             implementation(libs.firebase.config)
             implementation(libs.kotlinx.coroutines.android)
             implementation(libs.ktor.client.okhttp)
