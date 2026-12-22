@@ -16,7 +16,10 @@ steps:
   - tap: { text: Skip }
   - expect_visible: { text: "Get Started", timeout_ms: 10000 }
   - tap: { text: "Get Started" }
-  - expect_visible: { text: "Describe what you want to create", timeout_ms: 15000 }
+  # A first start asks for the notification permission over the home screen.
+  - expect_visible: { id: "com.android.permissioncontroller:id/permission_allow_button", timeout_ms: 15000 }
+  - tap: { id: "com.android.permissioncontroller:id/permission_allow_button" }
+  - expect_visible: { text: "Add photo", timeout_ms: 15000 }
   - checkpoint: { name: home }
   # The app stays open a few seconds, so a crash right after the home screen opens is still inside the run.
   - sleep: { ms: 7000 }
