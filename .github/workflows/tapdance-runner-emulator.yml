@@ -61,18 +61,21 @@ jobs:
 
       - name: Emulator and system image
         run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           start=$(date +%s)
-          sudo chown -R "$USER:$USER" "$ANDROID_HOME"
-          echo "chown took $(( $(date +%s) - start )) s"
-          start=$(date +%s)
-          tapdance devices install android 34 || echo "Exit code $? from devices install"
-          echo "devices install took $(( $(date +%s) - start )) s"
-          if [ ! -x "$ANDROID_HOME/emulator/emulator" ]; then
-            echo "No emulator package after devices install: installing it with sdkmanager"
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator
+          if ! "$sdkmanager" --install emulator > "$RUNNER_TEMP/sdkmanager-emulator.log" 2>&1; then
+            tail -5 "$RUNNER_TEMP/sdkmanager-emulator.log"
+            echo "sdkmanager failed without owning the SDK folder: taking it over and trying again"
+            sudo chown -R "$USER:$USER" "$ANDROID_HOME"
+            "$sdkmanager" --install emulator > "$RUNNER_TEMP/sdkmanager-emulator.log" 2>&1 || tail -20 "$RUNNER_TEMP/sdkmanager-emulator.log"
           fi
+          echo "emulator package took $(( $(date +%s) - start )) s"
+          start=$(date +%s)
+          tapdance devices install android 34 > "$RUNNER_TEMP/devices-install.log" 2>&1 || echo "Exit code $? from devices install"
+          grep -v -E '^\[[= ]*\]' "$RUNNER_TEMP/devices-install.log" | tail -15
+          echo "devices install took $(( $(date +%s) - start )) s"
           ls "$ANDROID_HOME/system-images" "$ANDROID_HOME/emulator" | head -30
+          du -sh "$ANDROID_HOME/system-images" "$ANDROID_HOME/emulator" || true
           df -h / | tail -1
 
       - name: Start the worker
