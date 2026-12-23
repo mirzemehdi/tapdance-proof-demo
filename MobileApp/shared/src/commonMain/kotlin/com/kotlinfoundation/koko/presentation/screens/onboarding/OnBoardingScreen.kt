@@ -29,7 +29,6 @@ fun OnBoardingScreen(
 
     LaunchedEffect(uiState.isOnBoardingFinished) {
         if (uiState.isOnBoardingFinished) {
-            onOnBoardingFinished(uiState.isNewUser)
             viewModel.onFinishHandled()
         }
     }
