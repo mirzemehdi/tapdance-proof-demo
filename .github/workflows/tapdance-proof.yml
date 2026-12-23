@@ -38,13 +38,14 @@ jobs:
       - name: Put the APK next to the scenario
         run: cp MobileApp/androidApp/build/outputs/apk/debug/*.apk tapdance/app-debug.apk
 
+      # The device is an emulator inside this runner: no Tapdance Cloud, no secret.
+      # The action is not in a release yet, so it is named by its commit.
+      - uses: mirzemehdi/tapdance/actions/android-emulator@3321feda3949a77f0aa8f2b3b6ab43cf1f9dc5f3
+
       - uses: mirzemehdi/tapdance/actions/verify@v0.9.0
         with:
           scenarios: |
             tapdance/onboarding.scenario.yaml
-        env:
-          TAPDANCE_PROVIDER: cloud
-          TAPDANCE_API_KEY: ${{ secrets.TAPDANCE_API_KEY }}
 
   # Runs none of the pull request's code: reads the runs' reports as data and posts one comment.
   comment:
