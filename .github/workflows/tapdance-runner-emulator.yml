@@ -14,8 +14,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-    env:
-      TAPDANCE_SESSION_ID: gha-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,22 +59,9 @@ jobs:
 
       - name: Emulator and system image
         run: |
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          start=$(date +%s)
-          if ! "$sdkmanager" --install emulator > "$RUNNER_TEMP/sdkmanager-emulator.log" 2>&1; then
-            tail -5 "$RUNNER_TEMP/sdkmanager-emulator.log"
-            echo "sdkmanager failed without owning the SDK folder: taking it over and trying again"
-            sudo chown -R "$USER:$USER" "$ANDROID_HOME"
-            "$sdkmanager" --install emulator > "$RUNNER_TEMP/sdkmanager-emulator.log" 2>&1 || tail -20 "$RUNNER_TEMP/sdkmanager-emulator.log"
-          fi
-          echo "emulator package took $(( $(date +%s) - start )) s"
-          start=$(date +%s)
-          tapdance devices install android 34 > "$RUNNER_TEMP/devices-install.log" 2>&1 || echo "Exit code $? from devices install"
-          grep -v -E '^\[[= ]*\]' "$RUNNER_TEMP/devices-install.log" | tail -15
-          echo "devices install took $(( $(date +%s) - start )) s"
-          ls "$ANDROID_HOME/system-images" "$ANDROID_HOME/emulator" | head -30
-          du -sh "$ANDROID_HOME/system-images" "$ANDROID_HOME/emulator" || true
-          df -h / | tail -1
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator > "$RUNNER_TEMP/sdkmanager-emulator.log" 2>&1 || { tail -20 "$RUNNER_TEMP/sdkmanager-emulator.log"; exit 1; }
+          tapdance devices install android 34 > "$RUNNER_TEMP/devices-install.log" 2>&1 || { tail -20 "$RUNNER_TEMP/devices-install.log"; exit 1; }
+          tail -1 "$RUNNER_TEMP/devices-install.log"
 
       - name: Start the worker
         run: |
@@ -84,13 +69,6 @@ jobs:
           tapdance worker install
           tapdance worker status || echo "Exit code $? from worker status"
           tapdance doctor || echo "Exit code $? from doctor"
-
-      - name: First lease (cold)
-        run: |
-          start=$(date +%s)
-          tapdance device lease --platform android --device "Pixel 8" --json || echo "Exit code $? from the cold lease"
-          echo "cold lease took $(( $(date +%s) - start )) s"
-          tapdance device release || echo "Exit code $? from release"
 
       - name: Build the debug APK
         working-directory: MobileApp
@@ -102,19 +80,11 @@ jobs:
       - name: Is the worker still there after the build
         run: tapdance worker status || echo "Exit code $? from worker status"
 
-      - name: Run the scenario
-        run: |
-          mkdir -p "$RUNNER_TEMP/tapdance-proof/01"
-          start=$(date +%s)
-          tapdance run tapdance/onboarding.scenario.yaml --keep-lease --out "$RUNNER_TEMP/tapdance-proof/01" || echo "Exit code $? from the run"
-          echo "run took $(( $(date +%s) - start )) s"
-
-      - name: Verdict
-        run: tapdance proof comment "$RUNNER_TEMP/tapdance-proof/01" --allow-missing --fail-on fail >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Release the device
-        if: always()
-        run: tapdance device release || echo "Exit code $? from release"
+      # The released action, with no provider named: the device is the runner's own.
+      - uses: mirzemehdi/tapdance/actions/verify@v0.9.0
+        with:
+          scenarios: |
+            tapdance/onboarding.scenario.yaml
 
       - name: Worker log
         if: always()
@@ -122,11 +92,3 @@ jobs:
           tapdance worker status || true
           tapdance worker logs -n 400 || true
           df -h / | tail -1; free -g | sed -n 1,2p
-
-      - name: Upload the proof
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tapdance-proof
-          path: ${{ runner.temp }}/tapdance-proof
-          if-no-files-found: warn
