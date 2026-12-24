@@ -1,0 +1,32 @@
+name: Artifact test
+# A hand test: two files uploaded as artifacts that are not zipped, to see how a browser opens their links.
+on:
+  push:
+    branches: [artifact-test]
+permissions: {}
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the test files
+        run: |
+          base=https://raw.githubusercontent.com/mirzemehdi/tapdance-proof-demo/aacce2984d88efcfa101ac1b25507cb0b2e6b567
+          curl -fsSL -o 02-recording.mp4 "$base/02-recording.mp4"
+          curl -fsSL -o 01-proof-pairs.png "$base/01-proof-pairs.png"
+      - id: video
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: 02-recording.mp4
+          archive: false
+      - id: picture
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: 01-proof-pairs.png
+          archive: false
+      - name: Say the links
+        env:
+          VIDEO: ${{ steps.video.outputs.artifact-url }}
+          PICTURE: ${{ steps.picture.outputs.artifact-url }}
+        run: |
+          echo "- Recording: $VIDEO" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Picture: $PICTURE" >> "$GITHUB_STEP_SUMMARY"
