@@ -4,7 +4,7 @@
     <string name="bottom_nav_label_gallery">Gallery</string>
 
     <string name="title_onboarding_page_1">Amazing Title</string>
-    <string name="desc_onboarding_page_1">Amazing Description Text will be here</string>
+    <string name="desc_onboarding_page_1">A new description, changed in this pull request</string>
 
     <string name="btn_get_started">Get Started</string>
     <string name="btn_restore_purchase">Restore Purchase</string>
