@@ -1,0 +1,29 @@
+# A first start of the Android app: the onboarding, then the home screen.
+# Build the debug APK first and copy it next to this file as app-debug.apk
+# (the "Tapdance proof" workflow does both). Then: tapdance run tapdance/onboarding-3.scenario.yaml
+name: Onboarding to home, once more (3)
+platform: android
+device:
+  platform: android
+  device: Pixel 8
+app:
+  path: app-debug.apk # relative to this file
+  id: com.kotlinfoundation.koko
+steps:
+  # The scenario before this one ended on the home screen: start from a first start again.
+  - clear_app_data: { app_id: com.kotlinfoundation.koko }
+  - start_recording
+  - launch_app: { app_id: com.kotlinfoundation.koko, relaunch: true }
+  - expect_visible: { text: "Amazing Title", timeout_ms: 30000 }
+  - checkpoint: { name: onboarding }
+  - tap: { text: Skip }
+  - expect_visible: { text: "Get Started", timeout_ms: 10000 }
+  - tap: { text: "Get Started" }
+  # A first start asks for the notification permission over the home screen.
+  - expect_visible: { id: "com.android.permissioncontroller:id/permission_allow_button", timeout_ms: 15000 }
+  - tap: { id: "com.android.permissioncontroller:id/permission_allow_button" }
+  - expect_visible: { text: "Add photo", timeout_ms: 15000 }
+  - checkpoint: { name: home }
+  # The app stays open a few seconds, so a crash right after the home screen opens is still inside the run.
+  - sleep: { ms: 7000 }
+  - stop_recording

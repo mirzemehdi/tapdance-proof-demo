@@ -17,12 +17,14 @@ jobs:
   verify:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:
+      # First the base commit: its runs are what the pull request's runs are compared with.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
 
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
@@ -39,15 +41,43 @@ jobs:
         run: cp MobileApp/androidApp/build/outputs/apk/debug/*.apk tapdance/app-debug.apk
 
       # The device is an emulator inside this runner: no Tapdance Cloud, no secret.
-      # The action is not in a release yet, so it is named by its commit.
-      - uses: mirzemehdi/tapdance/actions/android-emulator@3321feda3949a77f0aa8f2b3b6ab43cf1f9dc5f3
+      - uses: mirzemehdi/tapdance/actions/android-emulator@v0.11.0
 
-      - uses: mirzemehdi/tapdance/actions/verify@v0.9.0
+      - uses: mirzemehdi/tapdance/actions/verify@v0.11.0
+        with:
+          baseline-run: true
+          scenarios: |
+            tapdance/onboarding.scenario.yaml
+            tapdance/onboarding-2.scenario.yaml
+            tapdance/onboarding-3.scenario.yaml
+            tapdance/onboarding-4.scenario.yaml
+            tapdance/onboarding-5.scenario.yaml
+            tapdance/onboarding-6.scenario.yaml
+
+      # Then the pull request's own code, built the same way.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the debug APK of the pull request
+        working-directory: MobileApp
+        run: ./gradlew :androidApp:assembleDebug
+
+      # The scenario installs tapdance/app-debug.apk. With no APK, or more than one, this step fails.
+      - name: Put the pull request's APK next to the scenario
+        run: cp MobileApp/androidApp/build/outputs/apk/debug/*.apk tapdance/app-debug.apk
+
+      - uses: mirzemehdi/tapdance/actions/verify@v0.11.0
         with:
           scenarios: |
             tapdance/onboarding.scenario.yaml
+            tapdance/onboarding-2.scenario.yaml
+            tapdance/onboarding-3.scenario.yaml
+            tapdance/onboarding-4.scenario.yaml
+            tapdance/onboarding-5.scenario.yaml
+            tapdance/onboarding-6.scenario.yaml
 
-  # Runs none of the pull request's code: reads the runs' reports as data and posts one comment.
+  # Runs none of the pull request's code: reads the runs' reports as data and posts the comments.
   comment:
     needs: verify
     if: ${{ !cancelled() && needs.verify.result != 'skipped' }}
@@ -55,8 +85,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       pull-requests: write
+      # For the pictures: they are kept in this repository, under a ref that is no branch.
+      contents: write
     steps:
-      - uses: mirzemehdi/tapdance/actions/comment@v0.9.0
+      - uses: mirzemehdi/tapdance/actions/comment@v0.11.0
+        with:
+          pictures: true
 
   # Says why nothing ran for a pull request from a fork.
   fork:

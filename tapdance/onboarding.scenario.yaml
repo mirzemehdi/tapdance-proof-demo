@@ -10,6 +10,7 @@ app:
   path: app-debug.apk # relative to this file
   id: com.kotlinfoundation.koko
 steps:
+  - start_recording
   - launch_app: { app_id: com.kotlinfoundation.koko, relaunch: true }
   - expect_visible: { text: "Amazing Title", timeout_ms: 30000 }
   - checkpoint: { name: onboarding }
@@ -23,3 +24,4 @@ steps:
   - checkpoint: { name: home }
   # The app stays open a few seconds, so a crash right after the home screen opens is still inside the run.
   - sleep: { ms: 7000 }
+  - stop_recording
