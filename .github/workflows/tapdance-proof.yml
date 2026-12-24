@@ -48,6 +48,11 @@ jobs:
           baseline-run: true
           scenarios: |
             tapdance/onboarding.scenario.yaml
+            tapdance/onboarding-2.scenario.yaml
+            tapdance/onboarding-3.scenario.yaml
+            tapdance/onboarding-4.scenario.yaml
+            tapdance/onboarding-5.scenario.yaml
+            tapdance/onboarding-6.scenario.yaml
 
       # Then the pull request's own code, built the same way.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,6 +71,11 @@ jobs:
         with:
           scenarios: |
             tapdance/onboarding.scenario.yaml
+            tapdance/onboarding-2.scenario.yaml
+            tapdance/onboarding-3.scenario.yaml
+            tapdance/onboarding-4.scenario.yaml
+            tapdance/onboarding-5.scenario.yaml
+            tapdance/onboarding-6.scenario.yaml
 
   # Runs none of the pull request's code: reads the runs' reports as data and posts the comments.
   comment:
