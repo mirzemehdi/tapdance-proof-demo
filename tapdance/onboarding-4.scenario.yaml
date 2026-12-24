@@ -10,6 +10,8 @@ app:
   path: app-debug.apk # relative to this file
   id: com.kotlinfoundation.koko
 steps:
+  # The scenario before this one ended on the home screen: start from a first start again.
+  - clear_app_data: { app_id: com.kotlinfoundation.koko }
   - start_recording
   - launch_app: { app_id: com.kotlinfoundation.koko, relaunch: true }
   - expect_visible: { text: "Amazing Title", timeout_ms: 30000 }
