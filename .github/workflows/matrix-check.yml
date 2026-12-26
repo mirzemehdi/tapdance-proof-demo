@@ -61,10 +61,27 @@ jobs:
           node "$CLI" app uninstall dev.tapdance.demo || echo "Exit code $? from the uninstall"
           node "$CLI" matrix "$SCENARIO" --keep-lease --out "$RUNNER_TEMP/matrix/broken" || echo "Exit code $? from the matrix"
 
+      # A system app that has a dark look, to see the dark row for real.
+      - name: Matrix, the system Settings app
+        run: |
+          cat > "$RUNNER_TEMP/settings.scenario.yaml" <<'YAML'
+          name: Android settings
+          platform: android
+          device:
+            platform: android
+            device: Pixel 8
+          app:
+            id: com.android.settings
+          steps:
+            - launch_app: { app_id: com.android.settings, relaunch: true }
+            - sleep: { ms: 3000 }
+          YAML
+          node "$CLI" matrix "$RUNNER_TEMP/settings.scenario.yaml" --keep-lease --out "$RUNNER_TEMP/matrix/settings" || echo "Exit code $? from the matrix"
+
       - name: What was flagged
         if: always()
         run: |
-          for d in clean broken; do
+          for d in clean broken settings; do
             echo "== $d"
             jq 'del(.variants[]?.tree)' "$RUNNER_TEMP/matrix/$d/matrix.json" || echo "no matrix.json"
           done
