@@ -53,9 +53,9 @@ jobs:
         run: cp MobileApp/androidApp/build/outputs/apk/debug/*.apk tapdance/app-debug.apk
 
       # The device is an emulator inside this runner: no Tapdance Cloud, no secret.
-      - uses: mirzemehdi/tapdance/actions/android-emulator@v0.12.0
+      - uses: mirzemehdi/tapdance/actions/android-emulator@v0.13.0
 
-      - uses: mirzemehdi/tapdance/actions/verify@v0.12.0
+      - uses: mirzemehdi/tapdance/actions/verify@v0.13.0
         with:
           baseline-run: true
           scenarios: |
@@ -84,7 +84,7 @@ jobs:
       - name: Put the pull request's APK next to the scenario
         run: cp MobileApp/androidApp/build/outputs/apk/debug/*.apk tapdance/app-debug.apk
 
-      - uses: mirzemehdi/tapdance/actions/verify@v0.12.0
+      - uses: mirzemehdi/tapdance/actions/verify@v0.13.0
         with:
           scenarios: |
             tapdance/onboarding.scenario.yaml
@@ -100,7 +100,7 @@ jobs:
       # For the pictures: they are kept in this repository, under a ref that is no branch.
       contents: write
     steps:
-      - uses: mirzemehdi/tapdance/actions/comment@v0.12.0
+      - uses: mirzemehdi/tapdance/actions/comment@v0.13.0
         with:
           pictures: true
 
