@@ -2,7 +2,7 @@ name: Matrix variants check
 
 # Builds Tapdance from a branch and runs the screen matrix with variants chosen by name (landscape,
 # reduced-motion) on this runner's own emulator: the Android demo app as it is, the demo app locked
-# to portrait, and the system Settings app. Reads the orientation and animations settings after each
+# to portrait, and the system Settings app. Reads the orientation and the animator scale after each
 # run, to see that they were put back. Started by hand.
 on:
   workflow_dispatch:
@@ -11,10 +11,6 @@ on:
         description: The branch or commit of mirzemehdi/tapdance to build
         required: true
         default: main
-      diagnose:
-        description: Instead of the checks, the matrix runs with the rotation settings sampled and the system log read
-        type: boolean
-        default: false
 
 permissions: {}
 
@@ -57,14 +53,12 @@ jobs:
         run: bash tapdance/examples/android-demo/build.sh
 
       - name: Variants, the app as it is
-        if: ${{ !inputs.diagnose }}
         run: |
           node "$CLI" matrix "$SCENARIO" --variants light-default,landscape,reduced-motion --keep-lease --out "$RUNNER_TEMP/variants/demo" || echo "Exit code $? from the matrix"
           echo "== orientation after"; node "$CLI" device setting orientation || echo "Exit code $? from the read"
-          echo "== animations after"; node "$CLI" device setting animations || echo "Exit code $? from the read"
+          echo "== animator scale after"; node "$CLI" device shell -- settings get global animator_duration_scale || echo "Exit code $? from the read"
 
       - name: Variants, the app locked to portrait
-        if: ${{ !inputs.diagnose }}
         run: |
           sed -i 's|<activity android:name=".MainActivity"|<activity android:name=".MainActivity" android:screenOrientation="portrait"|' tapdance/examples/android-demo/AndroidManifest.xml
           grep -n screenOrientation tapdance/examples/android-demo/AndroidManifest.xml
@@ -76,7 +70,6 @@ jobs:
 
       # A system app that turns with the device.
       - name: Variants, the system Settings app
-        if: ${{ !inputs.diagnose }}
         run: |
           cat > "$RUNNER_TEMP/settings.scenario.yaml" <<'YAML'
           name: Android settings
@@ -92,74 +85,22 @@ jobs:
           YAML
           node "$CLI" matrix "$RUNNER_TEMP/settings.scenario.yaml" --variants light-default,landscape,reduced-motion --keep-lease --out "$RUNNER_TEMP/variants/settings" || echo "Exit code $? from the matrix"
           echo "== orientation after"; node "$CLI" device setting orientation || echo "Exit code $? from the read"
-          echo "== animations after"; node "$CLI" device setting animations || echo "Exit code $? from the read"
+          echo "== animator scale after"; node "$CLI" device shell -- settings get global animator_duration_scale || echo "Exit code $? from the read"
 
       # Animations are off before the run; a run that does not ask for reduced motion must leave them off.
       - name: Variants, animations already off
-        if: ${{ !inputs.diagnose }}
         run: |
           node "$CLI" device setting animations off || echo "Exit code $? from the setting"
-          echo "== animations before"; node "$CLI" device setting animations || echo "Exit code $? from the read"
+          echo "== animator scale before"; node "$CLI" device shell -- settings get global animator_duration_scale || echo "Exit code $? from the read"
           node "$CLI" matrix "$RUNNER_TEMP/settings.scenario.yaml" --variants light-default,landscape --keep-lease --out "$RUNNER_TEMP/variants/kept-off" || echo "Exit code $? from the matrix"
-          echo "== animations after"; node "$CLI" device setting animations || echo "Exit code $? from the read"
+          echo "== animator scale after"; node "$CLI" device shell -- settings get global animator_duration_scale || echo "Exit code $? from the read"
           echo "== orientation after"; node "$CLI" device setting orientation || echo "Exit code $? from the read"
           node "$CLI" device setting animations on || echo "Exit code $? from the setting"
-
-      # Where a turn to landscape is lost: the same matrix runs again, with the rotation settings sampled
-      # and the system log read after each.
-      - name: Where the turn is lost
-        if: ${{ always() && inputs.diagnose }}
-        timeout-minutes: 30
-        run: |
-          SNAP='echo $(settings get system user_rotation) $(settings get system accelerometer_rotation) $(dumpsys window displays | grep -o "mCurrentRotation=[A-Z_0-9]*" | head -1) $(dumpsys window | grep -o "mCurrentFocus=.*" | head -1)'
-          sh() { timeout 60 node "$CLI" device shell -- "$1" 2>&1 | tr -d '\r'; }
-          ( while true; do echo "$(date +%T) $(sh "$SNAP" | tr '\n' ' ' | cut -c1-160)"; sleep 0.3; done > "$RUNNER_TEMP/sampler.log" 2>&1 ) &
-          SAMPLER=$!
-          mark() {
-            echo "== $1: user_rotation, auto-rotate, the display and the window in front, each change"
-            awk '{ k=$2" "$3" "$4" "$5" "$6; if (k!=last) print; last=k }' "$RUNNER_TEMP/sampler.log" | tail -n 60
-            : > "$RUNNER_TEMP/sampler.log"
-            timeout 180 node "$CLI" device shell -- 'logcat -d -v threadtime -b all' > "$RUNNER_TEMP/variants/logcat-$2.txt" 2>&1 || echo "Exit code $? from the log read"
-            wc -l "$RUNNER_TEMP/variants/logcat-$2.txt"
-            sh 'logcat -c -b all' > /dev/null
-          }
-          matrix() {
-            out="$RUNNER_TEMP/variants/$1"; shift
-            echo "[$(date +%T)] > matrix $*"
-            timeout 600 node "$CLI" matrix "$@" --keep-lease --out "$out" > "$RUNNER_TEMP/last.log" 2>&1 || echo "Exit code $? from the matrix"
-            grep -E "PASS|FAIL|UNSURE|stopped|fix:|put back" "$RUNNER_TEMP/last.log" | sed -E "s|$RUNNER_TEMP/variants/||"
-            for f in "$out"/*/matrix-screen.png; do [ -f "$f" ] && echo "${f#"$RUNNER_TEMP"/variants/} $(file -b "$f" | grep -oE '[0-9]+ x [0-9]+')"; done
-            jq -c '{startedAt, finishedAt}' "$out"/*/report.json 2> /dev/null || true
-            echo "[$(date +%T)] matrix ended"
-          }
-          cat > "$RUNNER_TEMP/settings.scenario.yaml" <<'YAML'
-          name: Android settings
-          platform: android
-          device:
-            platform: android
-            device: Pixel 8
-          app:
-            id: com.android.settings
-          steps:
-            - launch_app: { app_id: com.android.settings, relaunch: true }
-            - sleep: { ms: 3000 }
-          YAML
-          matrix fresh "$SCENARIO" --variants light-default,landscape,reduced-motion
-          mark "the demo app, device just leased" fresh
-          for n in 2 3; do
-            matrix "again-$n" "$SCENARIO" --variants light-default,landscape
-            mark "the demo app, time $n" "again-$n"
-          done
-          for n in 1 2 3; do
-            matrix "settings-$n" "$RUNNER_TEMP/settings.scenario.yaml" --variants light-default,landscape
-            mark "the Settings app, time $n" "settings-$n"
-          done
-          kill "$SAMPLER" || true
 
       - name: What was reported
         if: always()
         run: |
-          for d in demo locked settings kept-off fresh; do
+          for d in demo locked settings kept-off; do
             echo "== $d"
             jq 'del(.variants[]?.tree)' "$RUNNER_TEMP/variants/$d/matrix.json" || echo "no matrix.json"
           done
