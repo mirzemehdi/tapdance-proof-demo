@@ -466,32 +466,51 @@ jobs:
           fi
 
           # The variants chosen by name, on a lease this session holds, so that the orientation and the
-          # animations can be read before the matrix and after it.
+          # animations can be read before the matrix and after it. The app is put in front first: the
+          # Home Screen of a device just leased does not turn.
+          variant_lines() {
+            grep -E 'landscape|reduced-motion|^(PASS|FAIL|UNSURE)|put back|stopped at|note|clipped|did not turn' "$1" | sed -E 's# /[^ ]*/proof\.html##' | tr '\n' ' '
+          }
+          state() {
+            run "$1-orientation" tapdance device setting orientation
+            run "$1-animator-scale" tapdance device shell -- settings get global animator_duration_scale
+            run "$1-user-rotation" tapdance device shell -- settings get system user_rotation
+            run "$1-auto-rotate" tapdance device shell -- settings get system accelerometer_rotation
+          }
           LIMIT=900 ok g04-lease "device lease for the variants matrix" tapdance --json device lease -p android -d "Pixel 8" --ttl 60
-          run g05-orientation-before tapdance device setting orientation
-          run g05-animations-before tapdance device setting animations
+          ok g04-install "app install --launch, so that the app is in front" tapdance --json app install "$APK" --launch "$APP_ID"
+          run g04-wait tapdance ui wait --text "Sign in" --timeout 20000
+          state g05-before
           LIMIT=2400 run g06-matrix-variants tapdance matrix "$SCENARIO" --variants landscape,reduced-motion --out "$OUT/matrix-variants"
           matrix_code=$CODE
           matrix_took=$TOOK
-          run g07-orientation-after tapdance device setting orientation
-          run g07-animations-after tapdance device setting animations
-          lines="$(grep -E 'landscape|reduced-motion|^(PASS|FAIL|UNSURE)|put back|stopped at|note|clipped|higher than wide' "$OUT/g06-matrix-variants.out" | sed -E 's# /[^ ]*/proof\.html##' | tr '\n' ' ')"
-          evidence="exit $matrix_code ($matrix_took s): $lines $(grep -iE '^(error|warning)' "$OUT/g06-matrix-variants.err" | head -n 3 | tr '\n' ' ')"
+          state g07-after
+          evidence="exit $matrix_code ($matrix_took s): $(variant_lines "$OUT/g06-matrix-variants.out") $(grep -iE '^(error|warning)' "$OUT/g06-matrix-variants.err" | head -n 3 | tr '\n' ' ')"
           if [ "$matrix_code" -eq 0 ]; then
-            note g06-matrix-variants "matrix --variants landscape,reduced-motion" PASS "$evidence"
+            note g06-matrix-variants "matrix --variants landscape,reduced-motion, the app in front" PASS "$evidence"
           else
-            note g06-matrix-variants "matrix --variants landscape,reduced-motion" FAIL "$evidence $(first "$OUT/g06-matrix-variants.err")"
+            note g06-matrix-variants "matrix --variants landscape,reduced-motion, the app in front" FAIL "$evidence"
           fi
-          jq -c '[.variants[]? | del(.tree)]' "$OUT/matrix-variants/matrix.json" > "$OUT/g06-matrix-variants-summary.json" 2>/dev/null
-          o_before="$(first "$OUT/g05-orientation-before.out")"; o_after="$(first "$OUT/g07-orientation-after.out")"
-          a_before="$(first "$OUT/g05-animations-before.out")"; a_after="$(first "$OUT/g07-animations-after.out")"
-          evidence="orientation \"$o_before\" then \"$o_after\"; animations \"$a_before\" then \"$a_after\""
+          jq -c '{status, restored, variants: [.variants[]? | del(.tree)]}' "$OUT/matrix-variants/matrix.json" > "$OUT/g06-matrix-variants-summary.json" 2>/dev/null
+          note g06-matrix-variants-json "matrix.json of the variants matrix" INFO "$(jq -c '{status, restored, variants: [.variants[]? | {name, status, verdictStatus, note}]}' "$OUT/matrix-variants/matrix.json" 2>/dev/null | cut -c1-600)"
+          o_before="$(first "$OUT/g05-before-orientation.out")"; o_after="$(first "$OUT/g07-after-orientation.out")"
+          a_before="$(first "$OUT/g05-before-animator-scale.out")"; a_after="$(first "$OUT/g07-after-animator-scale.out")"
+          evidence="orientation \"$o_before\" then \"$o_after\"; animator_duration_scale \"$a_before\" then \"$a_after\"; user_rotation $(first "$OUT/g05-before-user-rotation.out") then $(first "$OUT/g07-after-user-rotation.out"); accelerometer_rotation $(first "$OUT/g05-before-auto-rotate.out") then $(first "$OUT/g07-after-auto-rotate.out")"
           if [ -n "$o_before" ] && [ "$o_before" = "$o_after" ] && [ -n "$a_before" ] && [ "$a_before" = "$a_after" ]; then
             note g07-settings-back "orientation and animations read the same before and after the variants matrix" PASS "$evidence"
           else
-            note g07-settings-back "orientation and animations read the same before and after the variants matrix" FAIL "$evidence; $(first "$OUT/g07-orientation-after.err") $(first "$OUT/g07-animations-after.err")"
+            note g07-settings-back "orientation and animations read the same before and after the variants matrix" FAIL "$evidence; $(first "$OUT/g07-after-orientation.err") $(first "$OUT/g07-after-animator-scale.err")"
           fi
           ok g08-release "device release after the variants matrix" tapdance --json device release
+
+          # Not a check: the same matrix on a device just leased, with the Home Screen in front.
+          LIMIT=900 run g09-lease tapdance --json device lease -p android -d "Pixel 8" --ttl 60
+          LIMIT=2400 run g09-matrix-variants-home tapdance matrix "$SCENARIO" --variants landscape,reduced-motion --out "$OUT/matrix-variants-home"
+          matrix_code=$CODE
+          matrix_took=$TOOK
+          state g09-after
+          note g09-matrix-variants-home "matrix --variants landscape,reduced-motion on a device just leased (the Home Screen in front)" INFO "exit $matrix_code ($matrix_took s): $(variant_lines "$OUT/g09-matrix-variants-home.out") $(grep -iE '^(error|warning)' "$OUT/g09-matrix-variants-home.err" | head -n 2 | tr '\n' ' '); after it: $(first "$OUT/g09-after-orientation.out"), animator_duration_scale $(first "$OUT/g09-after-animator-scale.out"), user_rotation $(first "$OUT/g09-after-user-rotation.out")"
+          run g09-release tapdance --json device release
 
       - name: Release the device and keep the worker's log
         if: always()
