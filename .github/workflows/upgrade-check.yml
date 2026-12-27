@@ -82,7 +82,7 @@ jobs:
           }
           # note <id> <what> <PASS|FAIL|INFO> <evidence>
           note() {
-            printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(printf '%s' "$4" | tr '\n\t|' '   ' | cut -c1-300)" >> "$RES"
+            printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(printf '%s' "$4" | tr '\n\t|' '   ' | cut -c1-700)" >> "$RES"
             echo "$3 $1 $2: $4"
           }
           # ok <id> <what> <command…>: PASS when the command exits 0.
@@ -303,10 +303,12 @@ jobs:
           }
           # recording <id> <name> <seconds> <fewest parts> [record start's options]
           recording() {
-            local id="$1" name="$2" seconds="$3" fewest="$4" parts=0 small=0 list="" file size length said printed there
+            local id="$1" name="$2" seconds="$3" fewest="$4" parts=0 small=0 list="" file size length said printed there dir
+            local elsewhere=0 listed=0 modes="" other_modes=0 mode left
             shift 4
             ok "$id-start" "record start ($name)" tapdance record start "$@" || return
             said="$(sed -n 's/^Recording to //p' "$OUT/$id-start.out" | head -n 1)"
+            dir="$(dirname "$said")"
             local t0=$SECONDS
             activity "$seconds" "$OUT/$id-activity.log"
             LIMIT=2100 run "$id-stop" tapdance record stop
@@ -315,6 +317,8 @@ jobs:
               note "$id-stop" "record stop ($name, after $ran s)" FAIL "exit $CODE: $(first "$OUT/$id-stop.err") $(first "$OUT/$id-stop.out")"
               return
             fi
+            local stop_took=$TOOK
+            run "$id-artifacts" tapdance artifacts
             printed="$(grep -m1 . "$OUT/$id-stop.out")"
             there=no; [ -s "$said" ] && there=yes
             { echo "start said: $said"; ls -l "$said" 2>&1; echo "stop printed:"; cat "$OUT/$id-stop.out"; } > "$OUT/$id-paths.txt"
@@ -322,23 +326,37 @@ jobs:
               [ -n "$file" ] || continue
               parts=$((parts + 1))
               size="$(stat -c %s "$file" 2>/dev/null || echo 0)"
+              mode="$(stat -c %a "$file" 2>/dev/null || echo none)"
               length="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$file" 2>/dev/null | cut -d. -f1)"
               [ "$size" -ge 20000 ] || small=$((small + 1))
+              [ "$(dirname "$file")" = "$dir" ] || elsewhere=$((elsewhere + 1))
+              [ "$mode" = 600 ] || other_modes=$((other_modes + 1))
+              grep -qF -- "$file" "$OUT/$id-artifacts.out" && listed=$((listed + 1))
               list="$list $(basename "$file") $size bytes ${length:-?} s;"
+              modes="$modes $(basename "$file") $mode;"
               ls -l "$file" >> "$OUT/$id-paths.txt" 2>&1
               # Kept for the artifact, in a folder of its own: never where start said the file would be.
               case "$file" in "$OUT"/*) ;; *) mkdir -p "$OUT/rec-found/$id"; cp "$file" "$OUT/rec-found/$id/" 2>/dev/null ;; esac
             done < "$OUT/$id-stop.out"
-            local evidence="$parts part(s) after $ran s, stop took $TOOK s:$list $ACTS typed, $ACT_FAILS failed; stderr: $(grep -v '^$' "$OUT/$id-stop.err" | head -n 3 | tr '\n' ' ')"
+            # Nothing may be left in the working directory.
+            left="$(find "$PWD" -maxdepth 1 -name '*.mp4' -printf '%f ' 2>/dev/null)"
+            { echo "mp4 files in the working directory $PWD: ${left:-none}"; echo "the folder start named:"; ls -l "$dir" 2>&1; } >> "$OUT/$id-paths.txt"
+            local evidence="$parts part(s) after $ran s, stop took $stop_took s:$list $ACTS typed, $ACT_FAILS failed; stderr: $(grep -v '^$' "$OUT/$id-stop.err" | head -n 3 | tr '\n' ' ')"
             if [ "$parts" -ge "$fewest" ] && [ "$small" -eq 0 ]; then
               note "$id-stop" "record stop ($name): $fewest part(s) or more, each 20 kB or more" PASS "$evidence"
             else
               note "$id-stop" "record stop ($name): $fewest part(s) or more, each 20 kB or more" FAIL "$evidence"
             fi
-            if [ -n "$said" ] && [ "$printed" = "$said" ] && [ "$there" = yes ]; then
-              note "$id-path" "the recording is where record start said ($name)" PASS "$said"
+            evidence="start said $said (a file there: $there); stop printed $printed first; $((parts - elsewhere)) of $parts part(s) in that folder; artifacts lists $listed of $parts; mp4 in the working directory: ${left:-none}"
+            if [ -n "$said" ] && [ "$printed" = "$said" ] && [ "$there" = yes ] && [ "$elsewhere" -eq 0 ] && [ "$listed" -eq "$parts" ] && [ -z "$left" ]; then
+              note "$id-path" "the recording is where record start said, every part beside it, listed by artifacts, nothing in the working directory ($name)" PASS "$evidence"
             else
-              note "$id-path" "the recording is where record start said ($name)" FAIL "start said $said (a file there: $there), stop printed $printed"
+              note "$id-path" "the recording is where record start said, every part beside it, listed by artifacts, nothing in the working directory ($name)" FAIL "$evidence"
+            fi
+            if [ "$other_modes" -eq 0 ]; then
+              note "$id-mode" "the saved files have mode 600 ($name)" PASS "$modes"
+            else
+              note "$id-mode" "the saved files have mode 600 ($name)" FAIL "$modes"
             fi
           }
           recording d00-default "no -o" 25 1
@@ -420,15 +438,25 @@ jobs:
           sed 's/^  - launch_app: .*/&\n  - start_recording/' "$SCENARIO" > "$recorded"
           LIMIT=1200 run g03-run-recorded tapdance --json run "$recorded" --out "$OUT/run-recorded"
           status="$(jq -r '.verdict.status // empty' "$OUT/g03-run-recorded.out" 2>/dev/null)"
-          size="$(stat -c %s "$OUT/run-recorded/recording.mp4" 2>/dev/null || echo 0)"
-          length="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT/run-recorded/recording.mp4" 2>/dev/null | cut -d. -f1)"
-          evidence="exit $CODE, verdict ${status:-none}, recording.mp4 in the run's folder $size bytes ${length:-?} s; mp4 files found: $(find "$OUT/run-recorded" "$PWD" -maxdepth 1 -name 'recording*.mp4' 2>/dev/null | tr '\n' ' ')"
-          if [ "$CODE" -eq 0 ] && [ "$size" -ge 20000 ]; then
-            note g03-run-recorded "run with a start_recording step" PASS "$evidence"
+          video="$OUT/run-recorded/recording.mp4"
+          size="$(stat -c %s "$video" 2>/dev/null || echo 0)"
+          mode="$(stat -c %a "$video" 2>/dev/null || echo none)"
+          length="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$video" 2>/dev/null | cut -d. -f1)"
+          named="$(jq -r '[.steps[] | select(.action == "start_recording") | .evidence.recording][0] // empty' "$OUT/run-recorded/report.json" 2>/dev/null)"
+          left="$(find "$PWD" -maxdepth 1 -name '*.mp4' -printf '%f ' 2>/dev/null)"
+          ls -l "$OUT/run-recorded" > "$OUT/g03-run-recorded-folder.txt" 2>&1
+          evidence="exit $CODE, verdict ${status:-none}; recording.mp4 in the run's folder $size bytes ${length:-?} s mode $mode; report.json names $named; mp4 in the working directory: ${left:-none}"
+          if [ "$CODE" -eq 0 ] && [ "$size" -ge 20000 ] && [ "$named" = "$video" ] && [ -z "$left" ]; then
+            note g03-run-recorded "run with a start_recording step: the video in the run's folder, named by report.json" PASS "$evidence"
           else
-            note g03-run-recorded "run with a start_recording step" FAIL "$evidence $(jq -r '.error | select(.) | "\(.code): \(.message)"' "$OUT/g03-run-recorded.out" 2>/dev/null) $(grep -m1 '✗' "$OUT/g03-run-recorded.err")"
+            note g03-run-recorded "run with a start_recording step: the video in the run's folder, named by report.json" FAIL "$evidence $(jq -r '.error | select(.) | "\(.code): \(.message)"' "$OUT/g03-run-recorded.out" 2>/dev/null) $(grep -m1 '✗' "$OUT/g03-run-recorded.err")"
           fi
-          find "$PWD" -maxdepth 1 -name 'recording*.mp4' -exec sh -c 'mkdir -p "$1/rec-found/g03" && cp "$2" "$1/rec-found/g03/"' sh "$OUT" {} \; 2>/dev/null
+          if [ "$mode" = 600 ]; then
+            note g03-run-recorded-mode "the run's video has mode 600" PASS "recording.mp4 $mode"
+          else
+            note g03-run-recorded-mode "the run's video has mode 600" FAIL "recording.mp4 $mode"
+          fi
+          find "$PWD" -maxdepth 1 -name '*.mp4' -exec sh -c 'mkdir -p "$1/rec-found/g03" && cp "$2" "$1/rec-found/g03/"' sh "$OUT" {} \; 2>/dev/null
           LIMIT=2400 run g02-matrix tapdance matrix "$SCENARIO" --out "$OUT/matrix"
           evidence="exit $CODE (${TOOK} s): $(grep -E '^(PASS|FAIL|UNSURE)|settings put back|may be clipped|stopped at' "$OUT/g02-matrix.out" | head -n 4 | tr '\n' ' ')"
           if [ "$CODE" -eq 0 ]; then
