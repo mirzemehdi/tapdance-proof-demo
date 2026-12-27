@@ -37,8 +37,10 @@ jobs:
           distribution: zulu
           java-version: 17
 
-      # The released worker and emulator; the command under test comes from the branch, below.
-      - uses: mirzemehdi/tapdance/actions/android-emulator@v0.13.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ">=22.13 <23"
+          package-manager-cache: false
 
       - name: Build Tapdance from the branch
         working-directory: tapdance
@@ -51,6 +53,53 @@ jobs:
 
       - name: Build the demo app
         run: bash tapdance/examples/android-demo/build.sh
+
+      # The next steps are those of mirzemehdi/tapdance/actions/android-emulator, which installs the
+      # released tapdance-cli: here the worker is the branch's own, so that it matches the client.
+      - name: Switch KVM on
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Free disk for the emulator
+        run: |
+          free_kb() { df -Pk "$HOME" | awk 'NR==2 { print $4 }'; }
+          before="$(free_kb)"
+          if [ "$before" -ge 20971520 ]; then echo "Free disk $((before / 1048576)) GB"; exit 0; fi
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          echo "Free disk $((before / 1048576)) GB, now $(($(free_kb) / 1048576)) GB."
+
+      - name: Install the emulator's libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libpulse0 libxkbfile1 libxi6 libsm6 libice6 libnss3
+
+      - name: Install the emulator
+        run: |
+          sdkmanager="${ANDROID_HOME:-}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            echo "::error::No Android SDK with command-line tools on this runner (ANDROID_HOME is ${ANDROID_HOME:-not set})"
+            exit 1
+          fi
+          if ! "$sdkmanager" --install emulator > "$RUNNER_TEMP/emulator-package.log" 2>&1; then
+            tail -n 20 "$RUNNER_TEMP/emulator-package.log"
+            exit 1
+          fi
+
+      - name: The branch's worker
+        timeout-minutes: 40
+        run: |
+          node "$CLI" devices install android 34
+          node "$CLI" worker check --android-only
+          # As the action does: the worker counts 4 GiB for an emulator, which a small runner lacks.
+          total_kb="$(free -k | awk '/^Mem:/ { print $2 }')"
+          if [ "$total_kb" -lt 8388608 ]; then
+            node "$CLI" simlock -- --local config set capacity.config.ramBudget.androidBytesPerDevice 2147483648
+          fi
+          node "$CLI" worker install
+          node "$CLI" doctor || echo "Exit code $? from doctor"
+          node "$CLI" tools versions || echo "Exit code $? from the versions"
 
       - name: Variants, the app as it is
         run: |
