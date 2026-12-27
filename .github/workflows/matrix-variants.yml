@@ -119,9 +119,8 @@ jobs:
             echo "== $1: user_rotation, auto-rotate, the display and the window in front, each change"
             awk '{ k=$2" "$3" "$4" "$5" "$6; if (k!=last) print; last=k }' "$RUNNER_TEMP/sampler.log" | tail -n 60
             : > "$RUNNER_TEMP/sampler.log"
-            echo "== $1: the system log"
-            sh 'logcat -d -v time -b events | grep -E "configuration_changed|wm_set_resumed_activity|wm_relaunch_activity|wm_restart_activity" | tail -n 40'
-            sh 'logcat -d -v time | grep -iE "rotation" | tail -n 40'
+            timeout 180 node "$CLI" device shell -- 'logcat -d -v threadtime -b all' > "$RUNNER_TEMP/variants/logcat-$2.txt" 2>&1 || echo "Exit code $? from the log read"
+            wc -l "$RUNNER_TEMP/variants/logcat-$2.txt"
             sh 'logcat -c -b all' > /dev/null
           }
           matrix() {
@@ -146,19 +145,14 @@ jobs:
             - sleep: { ms: 3000 }
           YAML
           matrix fresh "$SCENARIO" --variants light-default,landscape,reduced-motion
-          mark "the demo app, device just leased"
-          for n in 2 3 4; do
+          mark "the demo app, device just leased" fresh
+          for n in 2 3; do
             matrix "again-$n" "$SCENARIO" --variants light-default,landscape
-            mark "the demo app, time $n"
+            mark "the demo app, time $n" "again-$n"
           done
-          sed -i 's|<activity android:name=".MainActivity"|<activity android:name=".MainActivity" android:screenOrientation="portrait"|' tapdance/examples/android-demo/AndroidManifest.xml
-          bash tapdance/examples/android-demo/build.sh > /dev/null
-          node "$CLI" app uninstall dev.tapdance.demo || echo "Exit code $? from the uninstall"
-          matrix locked "$SCENARIO" --variants light-default,landscape
-          mark "the demo app locked to portrait"
-          for n in 1 2; do
+          for n in 1 2 3; do
             matrix "settings-$n" "$RUNNER_TEMP/settings.scenario.yaml" --variants light-default,landscape
-            mark "the Settings app, time $n"
+            mark "the Settings app, time $n" "settings-$n"
           done
           kill "$SAMPLER" || true
 
