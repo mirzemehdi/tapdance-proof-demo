@@ -12,6 +12,14 @@ on:
         description: The branch or commit of mirzemehdi/tapdance to build
         required: true
         default: chore/simlock-0.12-agent-device-0.22
+      simlock:
+        description: The Simlock version that ref ships
+        required: true
+        default: 0.12.0
+      agent_device:
+        description: The agent-device version that ref ships
+        required: true
+        default: 0.22.15
 
 permissions: {}
 
@@ -25,8 +33,8 @@ jobs:
       TAPDANCE_SESSION_ID: gha-${{ github.run_id }}-upgrade
       NO_COLOR: "1"
       API_LEVEL: "34"
-      WANT_SIMLOCK: 0.12.0
-      WANT_AGENT_DEVICE: 0.22.15
+      WANT_SIMLOCK: ${{ inputs.simlock }}
+      WANT_AGENT_DEVICE: ${{ inputs.agent_device }}
     steps:
       # Shared by the steps below: a command's output goes to a file, its exit code is kept, and no
       # check stops the job. The last step fails the job when a check failed.
@@ -173,6 +181,8 @@ jobs:
           ok a04-worker-install "worker install" tapdance worker install
           ok a05-doctor "doctor" tapdance doctor
           run a06-doctor-json tapdance --json doctor
+          warnings="$(grep -A1 '^! ' "$OUT/a05-doctor.out" | grep -v '^--' | tr '\n' ' ')"
+          [ -z "$warnings" ] || note a05-doctor-warnings "doctor's warnings" INFO "$warnings"
           run a07-simlock-version tapdance simlock -- --version
           run a08-tools-versions tapdance tools versions
           run a09-worker-status tapdance worker status
@@ -200,6 +210,8 @@ jobs:
             note b01-lease "device lease -p android -d \"Pixel 8\"" FAIL "exit $CODE: $(evid "$OUT/b01-lease.out") $(first "$OUT/b01-lease.err")"
           fi
           run b02-status tapdance device status
+          ps -eo args | grep -i 'agent-device' | grep -v grep | cut -c1-260 | sort -u > "$OUT/b02-agent-device-processes.txt"
+          note b02-agent-device-processes "agent-device processes on the runner" INFO "$(grep -oE 'agent-device@[0-9][^/]*' "$OUT/b02-agent-device-processes.txt" | sort | uniq -c | tr '\n' ' ')"
           ok b03-install "app install" tapdance --json app install "$APK"
           ok b04-launch "app launch" tapdance --json app launch "$APP_ID"
           ok b05-wait "ui wait --text \"Sign in\"" tapdance ui wait --text "Sign in" --timeout 20000
@@ -270,13 +282,17 @@ jobs:
         timeout-minutes: 45
         run: |
           source "$RUNNER_TEMP/lib.sh"
-          # Android encodes a frame only when the screen changes: keep it changing.
+          # Android encodes a frame only when the screen changes: keep it changing. The Email field's
+          # label is its content once it has one.
+          FIELD="ada@example.com"
           activity() {
             local until=$((SECONDS + $1)) log="$2"
             ACTS=0; ACT_FAILS=0
             while [ "$SECONDS" -lt "$until" ]; do
               ACTS=$((ACTS + 1))
-              if ! timeout 120 tapdance ui type "tick $ACTS" --text Email >> "$log" 2>&1; then
+              if timeout 120 tapdance ui type "tick $ACTS" --text "$FIELD" >> "$log" 2>&1; then
+                FIELD="tick $ACTS"
+              else
                 ACT_FAILS=$((ACT_FAILS + 1))
                 timeout 60 tapdance device notifications open >> "$log" 2>&1
                 sleep 1
@@ -285,10 +301,12 @@ jobs:
               sleep 2
             done
           }
-          # recording <id> <name> <seconds> <fewest parts>
+          # recording <id> <name> <seconds> <fewest parts> [record start's options]
           recording() {
-            local id="$1" name="$2" seconds="$3" fewest="$4" parts=0 small=0 list="" file size length
-            ok "$id-start" "record start ($name)" tapdance record start -o "$OUT/rec/$name.mp4" || return
+            local id="$1" name="$2" seconds="$3" fewest="$4" parts=0 small=0 list="" file size length said printed there
+            shift 4
+            ok "$id-start" "record start ($name)" tapdance record start "$@" || return
+            said="$(sed -n 's/^Recording to //p' "$OUT/$id-start.out" | head -n 1)"
             local t0=$SECONDS
             activity "$seconds" "$OUT/$id-activity.log"
             LIMIT=2100 run "$id-stop" tapdance record stop
@@ -297,6 +315,9 @@ jobs:
               note "$id-stop" "record stop ($name, after $ran s)" FAIL "exit $CODE: $(first "$OUT/$id-stop.err") $(first "$OUT/$id-stop.out")"
               return
             fi
+            printed="$(grep -m1 . "$OUT/$id-stop.out")"
+            there=no; [ -s "$said" ] && there=yes
+            { echo "start said: $said"; ls -l "$said" 2>&1; echo "stop printed:"; cat "$OUT/$id-stop.out"; } > "$OUT/$id-paths.txt"
             while IFS= read -r file; do
               [ -n "$file" ] || continue
               parts=$((parts + 1))
@@ -304,18 +325,26 @@ jobs:
               length="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$file" 2>/dev/null | cut -d. -f1)"
               [ "$size" -ge 20000 ] || small=$((small + 1))
               list="$list $(basename "$file") $size bytes ${length:-?} s;"
-              case "$file" in "$OUT"/*) ;; *) cp "$file" "$OUT/rec/" 2>/dev/null ;; esac
+              ls -l "$file" >> "$OUT/$id-paths.txt" 2>&1
+              # Kept for the artifact, in a folder of its own: never where start said the file would be.
+              case "$file" in "$OUT"/*) ;; *) mkdir -p "$OUT/rec-found/$id"; cp "$file" "$OUT/rec-found/$id/" 2>/dev/null ;; esac
             done < "$OUT/$id-stop.out"
-            local evidence="$parts part(s) after $ran s, stop took $TOOK s:$list stderr: $(grep -v '^$' "$OUT/$id-stop.err" | head -n 3 | tr '\n' ' '); $ACTS typed, $ACT_FAILS failed"
+            local evidence="$parts part(s) after $ran s, stop took $TOOK s:$list $ACTS typed, $ACT_FAILS failed; stderr: $(grep -v '^$' "$OUT/$id-stop.err" | head -n 3 | tr '\n' ' ')"
             if [ "$parts" -ge "$fewest" ] && [ "$small" -eq 0 ]; then
               note "$id-stop" "record stop ($name): $fewest part(s) or more, each 20 kB or more" PASS "$evidence"
             else
               note "$id-stop" "record stop ($name): $fewest part(s) or more, each 20 kB or more" FAIL "$evidence"
             fi
+            if [ -n "$said" ] && [ "$printed" = "$said" ] && [ "$there" = yes ]; then
+              note "$id-path" "the recording is where record start said ($name)" PASS "$said"
+            else
+              note "$id-path" "the recording is where record start said ($name)" FAIL "start said $said (a file there: $there), stop printed $printed"
+            fi
           }
-          recording d01-short short 60 1
+          recording d00-default "no -o" 25 1
+          recording d01-short "-o, 60 s" 60 1 -o "$OUT/rec/short.mp4"
           # Over 340 s: the recorder starts a new part twice.
-          recording d02-long long 400 3
+          recording d02-long "-o, 400 s" 400 3 -o "$OUT/rec/long.mp4"
           run d03-artifacts tapdance artifacts
           ls -l "$OUT/rec" || true
 
@@ -328,14 +357,14 @@ jobs:
           ok e02-logs-app "logs --app" tapdance logs --app "$APP_ID" -n 100
           ok e03-logs-crash "logs --crash" tapdance logs --crash
 
-          run e04-appearance-read tapdance device setting appearance
+          run e04-appearance-read tapdance device shell -- cmd uimode night
           before="$(first "$OUT/e04-appearance-read.out")"
           ok e05-appearance-dark "device setting appearance dark" tapdance device setting appearance dark
-          run e06-appearance-read tapdance device setting appearance
+          run e06-appearance-read tapdance device shell -- cmd uimode night
           run e07-screenshot-dark tapdance screenshot -o "$OUT/shots/dark.png"
           ok e08-appearance-light "device setting appearance light" tapdance device setting appearance light
-          run e09-appearance-read tapdance device setting appearance
-          note e09-appearance-reads "appearance read before, in dark, after" INFO "\"$before\" / \"$(first "$OUT/e06-appearance-read.out")\" / \"$(first "$OUT/e09-appearance-read.out")\""
+          run e09-appearance-read tapdance device shell -- cmd uimode night
+          note e09-appearance-reads "cmd uimode night before, in dark, after" INFO "\"$before\" / \"$(first "$OUT/e06-appearance-read.out")\" / \"$(first "$OUT/e09-appearance-read.out")\""
 
           run e10-text-size-read tapdance device setting text-size
           before="$(first "$OUT/e10-text-size-read.out")"
@@ -386,6 +415,20 @@ jobs:
           else
             note g01-run "run signin.scenario.yaml" FAIL "$evidence: $(jq -r '.error | select(.) | "\(.code): \(.message)"' "$OUT/g01-run.out" 2>/dev/null) $(grep -m1 '✗' "$OUT/g01-run.err")"
           fi
+          # The same scenario with a start_recording step: its video belongs in the run's folder.
+          recorded="$(dirname "$SCENARIO")/signin-recorded.scenario.yaml"
+          sed 's/^  - launch_app: .*/&\n  - start_recording/' "$SCENARIO" > "$recorded"
+          LIMIT=1200 run g03-run-recorded tapdance --json run "$recorded" --out "$OUT/run-recorded"
+          status="$(jq -r '.verdict.status // empty' "$OUT/g03-run-recorded.out" 2>/dev/null)"
+          size="$(stat -c %s "$OUT/run-recorded/recording.mp4" 2>/dev/null || echo 0)"
+          length="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT/run-recorded/recording.mp4" 2>/dev/null | cut -d. -f1)"
+          evidence="exit $CODE, verdict ${status:-none}, recording.mp4 in the run's folder $size bytes ${length:-?} s; mp4 files found: $(find "$OUT/run-recorded" "$PWD" -maxdepth 1 -name 'recording*.mp4' 2>/dev/null | tr '\n' ' ')"
+          if [ "$CODE" -eq 0 ] && [ "$size" -ge 20000 ]; then
+            note g03-run-recorded "run with a start_recording step" PASS "$evidence"
+          else
+            note g03-run-recorded "run with a start_recording step" FAIL "$evidence $(jq -r '.error | select(.) | "\(.code): \(.message)"' "$OUT/g03-run-recorded.out" 2>/dev/null) $(grep -m1 '✗' "$OUT/g03-run-recorded.err")"
+          fi
+          find "$PWD" -maxdepth 1 -name 'recording*.mp4' -exec sh -c 'mkdir -p "$1/rec-found/g03" && cp "$2" "$1/rec-found/g03/"' sh "$OUT" {} \; 2>/dev/null
           LIMIT=2400 run g02-matrix tapdance matrix "$SCENARIO" --out "$OUT/matrix"
           evidence="exit $CODE (${TOOK} s): $(grep -E '^(PASS|FAIL|UNSURE)|settings put back|may be clipped|stopped at' "$OUT/g02-matrix.out" | head -n 4 | tr '\n' ' ')"
           if [ "$CODE" -eq 0 ]; then
