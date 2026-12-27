@@ -11,6 +11,10 @@ on:
         description: The branch or commit of mirzemehdi/tapdance to build
         required: true
         default: main
+      diagnose:
+        description: Only the first matrix, then the rotation settings after each single action
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -59,6 +63,7 @@ jobs:
           echo "== animations after"; node "$CLI" device setting animations || echo "Exit code $? from the read"
 
       - name: Variants, the app locked to portrait
+        if: ${{ !inputs.diagnose }}
         run: |
           sed -i 's|<activity android:name=".MainActivity"|<activity android:name=".MainActivity" android:screenOrientation="portrait"|' tapdance/examples/android-demo/AndroidManifest.xml
           grep -n screenOrientation tapdance/examples/android-demo/AndroidManifest.xml
@@ -70,6 +75,7 @@ jobs:
 
       # A system app that turns with the device.
       - name: Variants, the system Settings app
+        if: ${{ !inputs.diagnose }}
         run: |
           cat > "$RUNNER_TEMP/settings.scenario.yaml" <<'YAML'
           name: Android settings
@@ -89,6 +95,7 @@ jobs:
 
       # Animations are off before the run; a run that does not ask for reduced motion must leave them off.
       - name: Variants, animations already off
+        if: ${{ !inputs.diagnose }}
         run: |
           node "$CLI" device setting animations off || echo "Exit code $? from the setting"
           echo "== animations before"; node "$CLI" device setting animations || echo "Exit code $? from the read"
@@ -99,49 +106,60 @@ jobs:
 
       # Where a turn to landscape is lost: the rotation settings after each single action.
       - name: Where the turn is lost
-        if: always()
+        if: ${{ always() && inputs.diagnose }}
+        timeout-minutes: 15
         run: |
-          ADB="$ANDROID_HOME/platform-tools/adb"
-          "$ADB" devices
+          sh() { timeout 60 node "$CLI" device shell -- "$@" 2>&1 | tr -d '\r'; }
           state() {
-            echo "[$(date +%T)] $1: user_rotation=$("$ADB" shell settings get system user_rotation | tr -d '\r') auto=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r') display=$("$ADB" shell dumpsys window displays | grep -oE 'mCurrentRotation=[A-Z_0-9]+' | head -1) $("$ADB" shell dumpsys window | grep -oE 'mCurrentFocus=.*' | head -1 | cut -c1-100)"
+            echo "[$(date +%T)] $1: user_rotation=$(sh settings get system user_rotation | tr '\n' ' ')auto=$(sh settings get system accelerometer_rotation | tr '\n' ' ')$(sh dumpsys window displays | grep -oE 'mCurrentRotation=[A-Z_0-9]+' | head -1) $(sh dumpsys window | grep -oE 'mCurrentFocus=.*' | head -1 | cut -c1-100)"
+          }
+          try() {
+            echo "[$(date +%T)] > $*"
+            timeout 180 node "$CLI" "$@" > "$RUNNER_TEMP/last.log" 2>&1 || { echo "Exit code $? from: $*"; tail -n 5 "$RUNNER_TEMP/last.log"; }
           }
           turn() {
-            node "$CLI" device setting orientation landscape || echo "Exit code $? from the setting"
+            try device setting orientation landscape
+            tail -n 1 "$RUNNER_TEMP/last.log"
             state "set to landscape"
           }
+          cat > "$RUNNER_TEMP/settings.scenario.yaml" <<'YAML'
+          name: Android settings
+          platform: android
+          device:
+            platform: android
+            device: Pixel 8
+          app:
+            id: com.android.settings
+          steps:
+            - launch_app: { app_id: com.android.settings, relaunch: true }
+            - sleep: { ms: 3000 }
+          YAML
           state "start"
-          node "$CLI" run "$RUNNER_TEMP/settings.scenario.yaml" --keep-lease --out "$RUNNER_TEMP/variants/diag-run1" > /dev/null || echo "Exit code $? from the run"
+          try run "$RUNNER_TEMP/settings.scenario.yaml" --keep-lease --out "$RUNNER_TEMP/variants/diag-run1"
           state "after a plain run"
           turn
           sleep 5
           state "5 s later"
-          node "$CLI" ui inspect > /dev/null || echo "Exit code $? from the inspect"
+          try ui inspect
           state "after ui inspect"
           turn
-          node "$CLI" screenshot > /dev/null || echo "Exit code $? from the screenshot"
+          try screenshot
           state "after a screenshot"
           turn
-          node "$CLI" app launch com.android.settings || echo "Exit code $? from the launch"
+          try app launch com.android.settings
           state "after app launch"
           turn
-          node "$CLI" app stop com.android.settings || echo "Exit code $? from the stop"
+          try app stop com.android.settings
           state "after app stop"
-          node "$CLI" app launch com.android.settings || echo "Exit code $? from the launch"
+          try app launch com.android.settings
           state "after stop and launch"
           turn
-          ( while true; do echo "$(date +%T.%N | cut -c1-12) $("$ADB" shell settings get system user_rotation | tr -d '\r') $("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')"; sleep 0.3; done > "$RUNNER_TEMP/sampler.log" ) &
-          SAMPLER=$!
-          echo "[$(date +%T)] run starts"
-          node "$CLI" run "$RUNNER_TEMP/settings.scenario.yaml" --keep-lease --out "$RUNNER_TEMP/variants/diag-run2" || echo "Exit code $? from the run"
-          echo "[$(date +%T)] run ended"
-          kill "$SAMPLER" || true
+          try run "$RUNNER_TEMP/settings.scenario.yaml" --keep-lease --out "$RUNNER_TEMP/variants/diag-run2"
           state "after a run"
-          echo "== user_rotation and auto-rotate during the run, each change"
-          awk '{ k=$2" "$3; if (k!=last) print; last=k }' "$RUNNER_TEMP/sampler.log"
+          jq -c '.steps[]? | {name, status, durationMs}' "$RUNNER_TEMP/variants/diag-run2/report.json" || echo "no report.json"
           echo "== the system log on rotation"
-          "$ADB" logcat -d -v time | grep -iE "UiAutomation|freezeRotation|thawRotation|user_rotation|accelerometer_rotation" | tail -n 60 || echo "nothing in the log"
-          node "$CLI" device setting orientation portrait || echo "Exit code $? from the setting"
+          sh logcat -d -v time | grep -iE "UiAutomation|freezeRotation|thawRotation|user_rotation|accelerometer_rotation|RotationResolver|DisplayRotation" | tail -n 60 || echo "nothing in the log"
+          try device setting orientation portrait
           state "end"
 
       - name: What was reported
