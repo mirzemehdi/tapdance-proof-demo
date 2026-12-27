@@ -496,7 +496,9 @@ jobs:
           o_before="$(first "$OUT/g05-before-orientation.out")"; o_after="$(first "$OUT/g07-after-orientation.out")"
           a_before="$(first "$OUT/g05-before-animator-scale.out")"; a_after="$(first "$OUT/g07-after-animator-scale.out")"
           evidence="orientation \"$o_before\" then \"$o_after\"; animator_duration_scale \"$a_before\" then \"$a_after\"; user_rotation $(first "$OUT/g05-before-user-rotation.out") then $(first "$OUT/g07-after-user-rotation.out"); accelerometer_rotation $(first "$OUT/g05-before-auto-rotate.out") then $(first "$OUT/g07-after-auto-rotate.out")"
-          if [ -n "$o_before" ] && [ "$o_before" = "$o_after" ] && [ -n "$a_before" ] && [ "$a_before" = "$a_after" ]; then
+          # As the matrix reads it: an animator scale of 0 is off, any other answer (also "null", not set) is on.
+          on_off() { if [ "$1" = 0 ] || [ "$1" = 0.0 ]; then echo off; else echo on; fi; }
+          if [ -n "$o_before" ] && [ "$o_before" = "$o_after" ] && [ -n "$a_before" ] && [ -n "$a_after" ] && [ "$(on_off "$a_before")" = "$(on_off "$a_after")" ]; then
             note g07-settings-back "orientation and animations read the same before and after the variants matrix" PASS "$evidence"
           else
             note g07-settings-back "orientation and animations read the same before and after the variants matrix" FAIL "$evidence; $(first "$OUT/g07-after-orientation.err") $(first "$OUT/g07-after-animator-scale.err")"
