@@ -97,6 +97,53 @@ jobs:
           echo "== orientation after"; node "$CLI" device setting orientation || echo "Exit code $? from the read"
           node "$CLI" device setting animations on || echo "Exit code $? from the setting"
 
+      # Where a turn to landscape is lost: the rotation settings after each single action.
+      - name: Where the turn is lost
+        if: always()
+        run: |
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          "$ADB" devices
+          state() {
+            echo "[$(date +%T)] $1: user_rotation=$("$ADB" shell settings get system user_rotation | tr -d '\r') auto=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r') display=$("$ADB" shell dumpsys window displays | grep -oE 'mCurrentRotation=[A-Z_0-9]+' | head -1) $("$ADB" shell dumpsys window | grep -oE 'mCurrentFocus=.*' | head -1 | cut -c1-100)"
+          }
+          turn() {
+            node "$CLI" device setting orientation landscape || echo "Exit code $? from the setting"
+            state "set to landscape"
+          }
+          state "start"
+          node "$CLI" run "$RUNNER_TEMP/settings.scenario.yaml" --keep-lease --out "$RUNNER_TEMP/variants/diag-run1" > /dev/null || echo "Exit code $? from the run"
+          state "after a plain run"
+          turn
+          sleep 5
+          state "5 s later"
+          node "$CLI" ui inspect > /dev/null || echo "Exit code $? from the inspect"
+          state "after ui inspect"
+          turn
+          node "$CLI" screenshot > /dev/null || echo "Exit code $? from the screenshot"
+          state "after a screenshot"
+          turn
+          node "$CLI" app launch com.android.settings || echo "Exit code $? from the launch"
+          state "after app launch"
+          turn
+          node "$CLI" app stop com.android.settings || echo "Exit code $? from the stop"
+          state "after app stop"
+          node "$CLI" app launch com.android.settings || echo "Exit code $? from the launch"
+          state "after stop and launch"
+          turn
+          ( while true; do echo "$(date +%T.%N | cut -c1-12) $("$ADB" shell settings get system user_rotation | tr -d '\r') $("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')"; sleep 0.3; done > "$RUNNER_TEMP/sampler.log" ) &
+          SAMPLER=$!
+          echo "[$(date +%T)] run starts"
+          node "$CLI" run "$RUNNER_TEMP/settings.scenario.yaml" --keep-lease --out "$RUNNER_TEMP/variants/diag-run2" || echo "Exit code $? from the run"
+          echo "[$(date +%T)] run ended"
+          kill "$SAMPLER" || true
+          state "after a run"
+          echo "== user_rotation and auto-rotate during the run, each change"
+          awk '{ k=$2" "$3; if (k!=last) print; last=k }' "$RUNNER_TEMP/sampler.log"
+          echo "== the system log on rotation"
+          "$ADB" logcat -d -v time | grep -iE "UiAutomation|freezeRotation|thawRotation|user_rotation|accelerometer_rotation" | tail -n 60 || echo "nothing in the log"
+          node "$CLI" device setting orientation portrait || echo "Exit code $? from the setting"
+          state "end"
+
       - name: What was reported
         if: always()
         run: |
