@@ -12,7 +12,7 @@ on:
         required: true
         default: main
       diagnose:
-        description: Only the first matrix, then the rotation settings after each single action
+        description: Instead of the checks, the matrix runs with the rotation settings sampled and the system log read
         type: boolean
         default: false
 
@@ -57,6 +57,7 @@ jobs:
         run: bash tapdance/examples/android-demo/build.sh
 
       - name: Variants, the app as it is
+        if: ${{ !inputs.diagnose }}
         run: |
           node "$CLI" matrix "$SCENARIO" --variants light-default,landscape,reduced-motion --keep-lease --out "$RUNNER_TEMP/variants/demo" || echo "Exit code $? from the matrix"
           echo "== orientation after"; node "$CLI" device setting orientation || echo "Exit code $? from the read"
@@ -104,23 +105,33 @@ jobs:
           echo "== orientation after"; node "$CLI" device setting orientation || echo "Exit code $? from the read"
           node "$CLI" device setting animations on || echo "Exit code $? from the setting"
 
-      # Where a turn to landscape is lost: the rotation settings after each single action.
+      # Where a turn to landscape is lost: the same matrix runs again, with the rotation settings sampled
+      # and the system log read after each.
       - name: Where the turn is lost
         if: ${{ always() && inputs.diagnose }}
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
-          sh() { timeout 60 node "$CLI" device shell -- "$@" 2>&1 | tr -d '\r'; }
-          state() {
-            echo "[$(date +%T)] $1: user_rotation=$(sh settings get system user_rotation | tr '\n' ' ')auto=$(sh settings get system accelerometer_rotation | tr '\n' ' ')$(sh dumpsys window displays | grep -oE 'mCurrentRotation=[A-Z_0-9]+' | head -1) $(sh dumpsys window | grep -oE 'mCurrentFocus=.*' | head -1 | cut -c1-100)"
+          SNAP='echo $(settings get system user_rotation) $(settings get system accelerometer_rotation) $(dumpsys window displays | grep -o "mCurrentRotation=[A-Z_0-9]*" | head -1) $(dumpsys window | grep -o "mCurrentFocus=.*" | head -1)'
+          sh() { timeout 60 node "$CLI" device shell -- "$1" 2>&1 | tr -d '\r'; }
+          ( while true; do echo "$(date +%T) $(sh "$SNAP" | tr '\n' ' ' | cut -c1-160)"; sleep 0.3; done > "$RUNNER_TEMP/sampler.log" 2>&1 ) &
+          SAMPLER=$!
+          mark() {
+            echo "== $1: user_rotation, auto-rotate, the display and the window in front, each change"
+            awk '{ k=$2" "$3" "$4" "$5" "$6; if (k!=last) print; last=k }' "$RUNNER_TEMP/sampler.log" | tail -n 60
+            : > "$RUNNER_TEMP/sampler.log"
+            echo "== $1: the system log"
+            sh 'logcat -d -v time -b events | grep -E "configuration_changed|wm_set_resumed_activity|wm_relaunch_activity|wm_restart_activity" | tail -n 40'
+            sh 'logcat -d -v time | grep -iE "rotation" | tail -n 40'
+            sh 'logcat -c -b all' > /dev/null
           }
-          try() {
-            echo "[$(date +%T)] > $*"
-            timeout 180 node "$CLI" "$@" > "$RUNNER_TEMP/last.log" 2>&1 || { echo "Exit code $? from: $*"; tail -n 5 "$RUNNER_TEMP/last.log"; }
-          }
-          turn() {
-            try device setting orientation landscape
-            tail -n 1 "$RUNNER_TEMP/last.log"
-            state "set to landscape"
+          matrix() {
+            out="$RUNNER_TEMP/variants/$1"; shift
+            echo "[$(date +%T)] > matrix $*"
+            timeout 600 node "$CLI" matrix "$@" --keep-lease --out "$out" > "$RUNNER_TEMP/last.log" 2>&1 || echo "Exit code $? from the matrix"
+            grep -E "PASS|FAIL|UNSURE|stopped|fix:|put back" "$RUNNER_TEMP/last.log" | sed -E "s|$RUNNER_TEMP/variants/||"
+            for f in "$out"/*/matrix-screen.png; do [ -f "$f" ] && echo "${f#"$RUNNER_TEMP"/variants/} $(file -b "$f" | grep -oE '[0-9]+ x [0-9]+')"; done
+            jq -c '{startedAt, finishedAt}' "$out"/*/report.json 2> /dev/null || true
+            echo "[$(date +%T)] matrix ended"
           }
           cat > "$RUNNER_TEMP/settings.scenario.yaml" <<'YAML'
           name: Android settings
@@ -134,53 +145,27 @@ jobs:
             - launch_app: { app_id: com.android.settings, relaunch: true }
             - sleep: { ms: 3000 }
           YAML
-          cat > "$RUNNER_TEMP/probe.scenario.yaml" <<'YAML'
-          name: Rotation probe
-          platform: android
-          device:
-            platform: android
-            device: Pixel 8
-          app:
-            id: com.android.settings
-          steps:
-            - take_screenshot: { note: before the launch }
-            - launch_app: { app_id: com.android.settings, relaunch: true }
-            - take_screenshot: { note: after the launch }
-            - sleep: { ms: 3000 }
-            - take_screenshot: { note: at the end }
-          YAML
-          sizes() {
-            for f in "$1"/*/step-*-screenshot.png "$1"/*/matrix-screen.png "$1"/step-*-screenshot.png; do
-              [ -f "$f" ] && echo "${f#"$RUNNER_TEMP"/variants/} $(file -b "$f" | grep -oE '[0-9]+ x [0-9]+')"
-            done
-            jq -c '{startedAt, finishedAt}' "$1"/*/report.json "$1"/report.json 2> /dev/null || true
-          }
-          ( while true; do echo "$(date +%T) $(sh settings get system user_rotation | tr '\n' ' ')$(sh settings get system accelerometer_rotation | tr '\n' ' ')$(sh dumpsys window displays | grep -oE 'mCurrentRotation=[A-Z_0-9]+' | head -1)"; sleep 0.5; done > "$RUNNER_TEMP/sampler.log" 2>&1 ) &
-          SAMPLER=$!
-          state "start"
-          try matrix "$RUNNER_TEMP/probe.scenario.yaml" --variants light-default,landscape --keep-lease --out "$RUNNER_TEMP/variants/probe-two"
-          cat "$RUNNER_TEMP/last.log"
-          state "after the matrix with two variants"
-          sizes "$RUNNER_TEMP/variants/probe-two"
-          try matrix "$RUNNER_TEMP/probe.scenario.yaml" --variants landscape --keep-lease --out "$RUNNER_TEMP/variants/probe-one"
-          cat "$RUNNER_TEMP/last.log"
-          state "after the matrix with landscape alone"
-          sizes "$RUNNER_TEMP/variants/probe-one"
-          try device setting orientation landscape
-          state "set to landscape by hand"
-          try run "$RUNNER_TEMP/probe.scenario.yaml" --keep-lease --out "$RUNNER_TEMP/variants/probe-plain"
-          state "after a plain run"
-          sizes "$RUNNER_TEMP/variants/probe-plain"
-          try device setting orientation portrait
+          matrix fresh "$SCENARIO" --variants light-default,landscape,reduced-motion
+          mark "the demo app, device just leased"
+          for n in 2 3 4; do
+            matrix "again-$n" "$SCENARIO" --variants light-default,landscape
+            mark "the demo app, time $n"
+          done
+          sed -i 's|<activity android:name=".MainActivity"|<activity android:name=".MainActivity" android:screenOrientation="portrait"|' tapdance/examples/android-demo/AndroidManifest.xml
+          bash tapdance/examples/android-demo/build.sh > /dev/null
+          node "$CLI" app uninstall dev.tapdance.demo || echo "Exit code $? from the uninstall"
+          matrix locked "$SCENARIO" --variants light-default,landscape
+          mark "the demo app locked to portrait"
+          for n in 1 2; do
+            matrix "settings-$n" "$RUNNER_TEMP/settings.scenario.yaml" --variants light-default,landscape
+            mark "the Settings app, time $n"
+          done
           kill "$SAMPLER" || true
-          state "end"
-          echo "== user_rotation, auto-rotate and the display, each change"
-          awk '{ k=$2" "$3" "$4; if (k!=last) print; last=k }' "$RUNNER_TEMP/sampler.log"
 
       - name: What was reported
         if: always()
         run: |
-          for d in demo locked settings kept-off; do
+          for d in demo locked settings kept-off fresh; do
             echo "== $d"
             jq 'del(.variants[]?.tree)' "$RUNNER_TEMP/variants/$d/matrix.json" || echo "no matrix.json"
           done
