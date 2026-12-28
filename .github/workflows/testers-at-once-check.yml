@@ -1,0 +1,86 @@
+name: Testers at once check
+
+# Three legs of a job matrix at the same time, each on a runner and an emulator of its own, and one
+# result for all of them: a check of mirzemehdi/tapdance's actions at one commit. Each leg replays
+# the Android demo's sign-in scenario under the leg's name. Started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The number of the pull request the one comment goes to
+        required: true
+      sha:
+        description: The commit shown in the comment
+        required: true
+      break:
+        description: The name of a leg to fail before its verify step (empty for none)
+        required: false
+        default: ""
+
+permissions: {}
+
+jobs:
+  testers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        tester:
+          - new-and-in-a-hurry
+          - reads-and-goes-back
+          - on-the-move
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mirzemehdi/tapdance
+          ref: 658961ee139127054f826f9ddb458d469ae4c895
+          path: tapdance
+          persist-credentials: false
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: zulu
+          java-version: 17
+
+      - name: A leg that fails before its verify step
+        if: ${{ inputs.break != '' && inputs.break == matrix.tester }}
+        run: |
+          echo "This leg is made to fail before it runs anything."
+          exit 1
+
+      - uses: mirzemehdi/tapdance/actions/android-emulator@658961ee139127054f826f9ddb458d469ae4c895
+
+      - name: Build the demo app
+        run: bash tapdance/examples/android-demo/build.sh
+
+      - name: The scenario of this leg
+        env:
+          LEG: ${{ matrix.tester }}
+        run: |
+          sed "s/^name: .*/name: Persona $LEG/" tapdance/examples/android-demo/signin.scenario.yaml \
+            > "tapdance/examples/android-demo/persona-$LEG.scenario.yaml"
+          head -12 "tapdance/examples/android-demo/persona-$LEG.scenario.yaml"
+
+      - uses: mirzemehdi/tapdance/actions/verify@658961ee139127054f826f9ddb458d469ae4c895
+        with:
+          leg: ${{ matrix.tester }}
+          scenarios: |
+            tapdance/examples/android-demo/persona-${{ matrix.tester }}.scenario.yaml
+
+  result:
+    needs: testers
+    if: ${{ !cancelled() && needs.testers.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: mirzemehdi/tapdance/actions/comment@658961ee139127054f826f9ddb458d469ae4c895
+        with:
+          legs: |
+            new-and-in-a-hurry
+            reads-and-goes-back
+            on-the-move
