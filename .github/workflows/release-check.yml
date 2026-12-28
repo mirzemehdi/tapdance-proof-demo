@@ -1,0 +1,109 @@
+name: Release check
+
+# Runs what releases 0.14.0 and 0.15.0 of tapdance-cli added, from npm, on the Android demo app and
+# this runner's own emulator: the tester types and personas as text, a screen matrix with named
+# variants, a scenario run with its security checks, a finding added to that run and replayed, and
+# one result for the runs. Started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The tag of mirzemehdi/tapdance whose demo app is used (the emulator action's tag is in this file)
+        required: true
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    env:
+      TAPDANCE_SESSION_ID: gha-${{ github.run_id }}-release
+      SCENARIO: tapdance/examples/android-demo/signin.scenario.yaml
+      OUT: ${{ runner.temp }}/release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mirzemehdi/tapdance
+          ref: ${{ inputs.ref }}
+          path: tapdance
+          persist-credentials: false
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: zulu
+          java-version: 17
+
+      # Installs tapdance-cli from npm at the version of this tag.
+      - uses: mirzemehdi/tapdance/actions/android-emulator@v0.15.0
+
+      - name: The installed version
+        run: |
+          tapdance --version
+          git -C tapdance log --oneline -1
+          mkdir -p "$OUT"
+
+      - name: Tester types and personas, as text
+        run: |
+          tapdance tester list
+          tapdance persona list
+          tapdance tester show reads-everything --app dev.tapdance.demo --platform android > "$OUT/tester-brief.txt"
+          tapdance persona show reads-and-goes-back --app dev.tapdance.demo --platform android > "$OUT/persona-brief.txt"
+          wc -l "$OUT/tester-brief.txt" "$OUT/persona-brief.txt"
+          head -3 "$OUT/persona-brief.txt"
+
+      - name: Build the demo app
+        run: bash tapdance/examples/android-demo/build.sh
+
+      - name: A scenario run
+        run: |
+          tapdance run "$SCENARIO" --keep-lease --out "$OUT/run" || echo "Exit code $? from the run"
+
+      - name: The security checks of that run
+        if: always()
+        run: |
+          jq '[.checks[]? | select(.name == "log_secrets" or .name == "password_fields" or .name == "build_declarations")]' "$OUT/run/report.json" || echo "no report.json"
+          ls "$OUT/run" || true
+
+      - name: A finding, and its replay
+        run: |
+          tapdance finding add "The welcome line is wrong" --run "$OUT/run" --checkpoint "signed in" || echo "Exit code $? from finding add"
+          # A text the app does not show: the replay fails at its last step, so the finding is reproduced.
+          tapdance finding replay 1 --run "$OUT/run" --expect-visible "Welcome back, Ada" --run-now || echo "Exit code $? from the first replay"
+          jq '[.findings[] | {title, source, evidence, replay}]' "$OUT/run/findings.json" || echo "no findings.json"
+          # The text the app shows: the replay passes, so the finding is not reproduced.
+          tapdance finding replay 1 --run "$OUT/run" --expect-visible "Welcome, ada@example.com" --run-now || echo "Exit code $? from the second replay"
+          jq '[.findings[] | {title, source, evidence, replay}]' "$OUT/run/findings.json" || echo "no findings.json"
+          cat "$OUT/run/proof-message.txt" || true
+
+      - name: Matrix, named variants on this device
+        run: |
+          tapdance matrix "$SCENARIO" --keep-lease --out "$OUT/matrix" \
+            --variants light-default,dark-largest,landscape,reduced-motion,right-to-left,long-words,high-contrast \
+            || echo "Exit code $? from the matrix"
+
+      - name: What the matrix says
+        if: always()
+        run: |
+          jq 'del(.variants[]?.tree)' "$OUT/matrix/matrix.json" || echo "no matrix.json"
+
+      - name: One result for the run and the matrix
+        if: always()
+        run: |
+          tapdance proof summary "$OUT/run" "$OUT/matrix" --out "$OUT/summary" || echo "Exit code $? from the summary"
+          cat "$OUT/summary/summary-message.txt" || true
+          jq '.' "$OUT/summary/summary.json" || true
+
+      - name: Release the device
+        if: always()
+        run: tapdance device release || echo "Exit code $? from the release"
+
+      - name: Keep the folders
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-check
+          path: ${{ runner.temp }}/release
+          if-no-files-found: warn
