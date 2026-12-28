@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mirzemehdi/tapdance
-          ref: ac94a67228dd28fcb56f7b4c0d534a11c621b1ca
+          ref: d41985b1e455a362af3096877640767b125ec87a
           path: tapdance
           persist-credentials: false
 
@@ -55,7 +55,7 @@ jobs:
           echo "This leg is made to fail before it runs anything."
           exit 1
 
-      - uses: mirzemehdi/tapdance/actions/android-emulator@ac94a67228dd28fcb56f7b4c0d534a11c621b1ca
+      - uses: mirzemehdi/tapdance/actions/android-emulator@d41985b1e455a362af3096877640767b125ec87a
 
       - name: Build the demo app
         run: bash tapdance/examples/android-demo/build.sh
@@ -68,7 +68,7 @@ jobs:
             > "tapdance/examples/android-demo/persona-$LEG.scenario.yaml"
           head -12 "tapdance/examples/android-demo/persona-$LEG.scenario.yaml"
 
-      - uses: mirzemehdi/tapdance/actions/verify@ac94a67228dd28fcb56f7b4c0d534a11c621b1ca
+      - uses: mirzemehdi/tapdance/actions/verify@d41985b1e455a362af3096877640767b125ec87a
         with:
           leg: ${{ matrix.tester }}
           scenarios: |
@@ -82,6 +82,6 @@ jobs:
     permissions:
       pull-requests: write
     steps:
-      - uses: mirzemehdi/tapdance/actions/comment@ac94a67228dd28fcb56f7b4c0d534a11c621b1ca
+      - uses: mirzemehdi/tapdance/actions/comment@d41985b1e455a362af3096877640767b125ec87a
         with:
           legs: ${{ inputs.short == 'yes' && fromJSON('"new-and-in-a-hurry\nreads-and-goes-back"') || fromJSON('"new-and-in-a-hurry\nreads-and-goes-back\non-the-move"') }}
