@@ -1,0 +1,195 @@
+name: Base then pull request check
+
+# A check of mirzemehdi/tapdance's verify action at one tag or commit. One job on a GitHub-hosted
+# runner, with the runner's own Android emulator, calls the action twice the way the proof workflow
+# of a pull request does: first with baseline-run, then without, with the same scenario on the same
+# commit of this repository both times. It then prints how long each call's run waited for its
+# device and what the worker did meanwhile: its status every 15 seconds while the second call ran,
+# and its events (leases, devices, and the copies of an image it boots to save it).
+# Started by hand. It reads no pull request, posts no comment and deletes nothing; the runs are
+# uploaded as an artifact of this run, as the verify action does.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "The tag or commit of mirzemehdi/tapdance whose actions run (v0.15.0: the actions before the change)"
+        required: true
+        default: v0.15.0
+      app-ref:
+        description: The branch or commit of this repository whose app and scenario run
+        required: true
+        default: command-run
+
+# No job gets a permission it does not name.
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      # The actions at the ref asked for. `uses` takes no input, so they are run from a checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mirzemehdi/tapdance
+          ref: ${{ inputs.ref }}
+          path: tapdance-actions
+          persist-credentials: false
+
+      # First the commit that stands for the base commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.app-ref }}
+          path: app
+          persist-credentials: false
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: zulu
+          java-version: 17
+
+      - name: Build the debug APK
+        working-directory: app/MobileApp
+        run: ./gradlew :androidApp:assembleDebug
+
+      # The scenario installs tapdance/app-debug.apk. With no APK, or more than one, this step fails.
+      - name: Put the APK next to the scenario
+        run: cp app/MobileApp/androidApp/build/outputs/apk/debug/*.apk app/tapdance/app-debug.apk
+
+      # The device is an emulator inside this runner: no Tapdance Cloud, no secret.
+      - uses: ./tapdance-actions/actions/android-emulator
+
+      - uses: ./tapdance-actions/actions/verify
+        with:
+          baseline-run: true
+          scenarios: |
+            app/tapdance/onboarding.scenario.yaml
+
+      # Then the same commit once more, as the proof workflow checks out the pull request: the
+      # checkout removes what the first build left, and the app is built again.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.app-ref }}
+          path: app
+          persist-credentials: false
+
+      - name: Build the debug APK again
+        working-directory: app/MobileApp
+        run: ./gradlew :androidApp:assembleDebug
+
+      - name: Put the APK next to the scenario again
+        run: cp app/MobileApp/androidApp/build/outputs/apk/debug/*.apk app/tapdance/app-debug.apk
+
+      # A loop that goes on after this step: every 15 seconds one line of the worker's status, into a
+      # file the last step prints. Only counts and states are written: no id and no token.
+      - name: Watch the worker while the second call runs
+        run: |
+          cat > "$RUNNER_TEMP/check-status.js" <<'EOF'
+          let text = "";
+          process.stdin.on("data", (d) => (text += d)).on("end", () => {
+            const at = new Date().toISOString();
+            try {
+              const s = JSON.parse(text);
+              const a = s.capacity?.android ?? {};
+              const devices = (s.devices ?? []).map((d) => d.state).join(",") || "none";
+              const waiting = (s.waiting ?? []).map((w) => [w.stage, w.reason ?? "-", w.queuePosition ?? "-"].join("/")).join(",") || "none";
+              console.log(`${at} android: running ${a.running} reserved ${a.reserved} limit ${a.limit} | devices: ${devices} | leases: ${(s.leases ?? []).length} | waiting (stage/reason/position): ${waiting}`);
+            } catch {
+              console.log(`${at} no status`);
+            }
+          });
+          EOF
+          cat > "$RUNNER_TEMP/check-watch.sh" <<'EOF'
+          while [ ! -f "$RUNNER_TEMP/check-watch-stop" ]; do
+            tapdance simlock -- --local status --json 2> /dev/null | node "$RUNNER_TEMP/check-status.js" >> "$RUNNER_TEMP/check-status.log"
+            sleep 15
+          done
+          EOF
+          date +%s > "$RUNNER_TEMP/check-second-start"
+          nohup bash "$RUNNER_TEMP/check-watch.sh" > /dev/null 2>&1 &
+
+      - uses: ./tapdance-actions/actions/verify
+        with:
+          scenarios: |
+            app/tapdance/onboarding.scenario.yaml
+
+      - name: What the second call waited for
+        if: always()
+        run: |
+          date +%s > "$RUNNER_TEMP/check-second-end"
+          touch "$RUNNER_TEMP/check-watch-stop"
+          if [ ! -f "$RUNNER_TEMP/check-second-start" ]; then
+            echo "The job did not reach the second call."
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/check-report.js" <<'EOF'
+          const fs = require("fs");
+          const temp = process.env.RUNNER_TEMP;
+          const seconds = (ms) => `${Math.round(ms / 1000)} s`;
+          const report = (folder) => {
+            try {
+              return JSON.parse(fs.readFileSync(`${temp}/tapdance-proof/runs/${folder}/report.json`, "utf8"));
+            } catch {
+              return undefined;
+            }
+          };
+          const line = (name, r) => {
+            if (r === undefined) return `${name}: its run left no report (a lease that was not granted leaves none)`;
+            if (r.leaseMs !== undefined) return `${name}: its run waited ${seconds(r.leaseMs)} for its device (status ${r.status})`;
+            return `${name}: its run leased no device, it used the one the session held: 0 s (status ${r.status})`;
+          };
+          const first = report("base/01");
+          const second = report("01");
+          const start = Number(fs.readFileSync(`${temp}/check-second-start`, "utf8"));
+          const end = Number(fs.readFileSync(`${temp}/check-second-end`, "utf8"));
+          console.log(line("First call (baseline-run)", first));
+          console.log(line("Second call", second));
+          if (first?.device?.leaseId && second?.device?.leaseId) console.log(`The second call's run was on the first call's lease: ${first.device.leaseId === second.device.leaseId ? "yes" : "no"}`);
+          console.log(`The second call took ${end - start} s in all, with the installation of the client and the run`);
+
+          // The worker's events, one JSON object per line on stdin. Only names, times and the fields named here are printed.
+          const wanted = /^(lease\.(requested|queued|granted|released|expired|rejected|declined)|seed\.settle-(started|ended)|device\.(provisioned|ready|reclaimed|shutdown|deleted))$/;
+          const fields = { "seed.settle-started": ["trigger", "leases", "model", "osVersion"], "seed.settle-ended": ["outcome", "reason", "durationMs"], "lease.queued": ["queuePosition"], "lease.granted": ["source"], "lease.released": ["reason"] };
+          const events = [];
+          for (const text of fs.readFileSync(0, "utf8").split("\n")) {
+            if (!text.trim()) continue;
+            let e;
+            try {
+              e = JSON.parse(text);
+            } catch {
+              continue;
+            }
+            if (e && typeof e.event === "object") e = e.event;
+            if (e && typeof e.event === "string" && typeof e.timestamp === "number" && wanted.test(e.event)) events.push(e);
+          }
+          events.sort((a, b) => a.timestamp - b.timestamp);
+          console.log("");
+          console.log(`The worker's events (${events.length}); the second call began at ${new Date(start * 1000).toISOString()}:`);
+          for (const e of events) {
+            const shown = (fields[e.event] ?? []).filter((k) => ["string", "number"].includes(typeof e.payload?.[k])).map((k) => `${k}=${e.payload[k]}`);
+            const since = e.timestamp >= start * 1000 ? ` (+${seconds(e.timestamp - start * 1000)} after the second call began)` : "";
+            console.log(`${new Date(e.timestamp).toISOString()} ${e.event}${shown.length ? ` ${shown.join(" ")}` : ""}${since}`);
+          }
+          console.log("");
+          const asked = events.filter((e) => e.event === "lease.requested" && e.timestamp >= start * 1000);
+          if (asked.length === 0) {
+            console.log("The second call asked the worker for no device.");
+          } else {
+            const granted = events.find((e) => e.event === "lease.granted" && e.timestamp >= asked[0].timestamp);
+            console.log(granted ? `The second call's first request was granted after ${seconds(granted.timestamp - asked[0].timestamp)}.` : "The second call's first request was not granted.");
+          }
+          const settles = events.filter((e) => e.event.startsWith("seed.settle-"));
+          if (settles.length === 0) console.log("The worker booted no copy of an image to save it (no seed.settle event).");
+          for (const e of settles.filter((x) => x.event === "seed.settle-ended")) {
+            const from = e.timestamp - (e.payload?.durationMs ?? 0);
+            const waiting = asked.filter((a) => a.timestamp >= from && a.timestamp <= e.timestamp).length;
+            console.log(`A copy of the image was booted to save it from ${new Date(from).toISOString()} to ${new Date(e.timestamp).toISOString()} (${seconds(e.payload?.durationMs ?? 0)}, outcome ${e.payload?.outcome}); requests of the second call that arrived in that time: ${waiting}.`);
+          }
+          EOF
+          tapdance simlock -- --local events --since 3h > "$RUNNER_TEMP/check-events.jsonl" || echo "Exit code $? from the worker's list of events"
+          node "$RUNNER_TEMP/check-report.js" < "$RUNNER_TEMP/check-events.jsonl"
+          echo ""
+          echo "The worker's status every 15 seconds while the second call ran:"
+          cat "$RUNNER_TEMP/check-status.log" || echo "No status was written."
