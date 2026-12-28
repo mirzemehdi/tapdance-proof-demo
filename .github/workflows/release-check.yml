@@ -22,7 +22,6 @@ jobs:
     env:
       TAPDANCE_SESSION_ID: gha-${{ github.run_id }}-release
       SCENARIO: tapdance/examples/android-demo/signin.scenario.yaml
-      OUT: ${{ runner.temp }}/release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,7 +42,8 @@ jobs:
         run: |
           tapdance --version
           git -C tapdance log --oneline -1
-          mkdir -p "$OUT"
+          mkdir -p "$RUNNER_TEMP/release"
+          echo "OUT=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
 
       - name: Tester types and personas, as text
         run: |
